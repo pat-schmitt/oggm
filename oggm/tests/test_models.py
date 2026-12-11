@@ -89,6 +89,17 @@ def is_daily_model(model):
     )
 
 
+class SfcTypeStepByStep(massbalance.SfcTypeTIModel):
+    """The reference for the ``SfcTypeTIModel``, which computes the climate
+    steps between two aging dates at once: one climate step after the other.
+    """
+
+    def _apply_climate_steps(self, heights, years, save_mbs=True):
+        for yr in years:
+            self._apply_climate_step_and_aging_to_buckets(
+                heights=heights, year=yr, save_mbs=save_mbs)
+
+
 @pytest.fixture(scope='class')
 def hef_daily_data(hef_gdir):
     """Adds what the DailyTIModel needs to the ``hef_gdir`` of the class:
@@ -4562,6 +4573,220 @@ class TestMassBalanceModels:
             gdir, mb_model_class=massbalance.SfcTypeTIModel)
         assert s.index[0] == 1808
         assert s.index[-1] == 2002
+
+    @pytest.mark.usefixtures('hef_daily_data')
+    def test_sfc_type_climate_steps_in_blocks(self, hef_gdir):
+        """The climate steps between two aging dates are computed at once:
+        the results are the same as with one step after the other."""
+        gdir = hef_gdir
+        h = gdir.read_store('inversion_flowlines')[-1].surface_h
+
+        StepByStep = SfcTypeStepByStep
+
+        def run(cls, local_factors=False, **kwargs):
+            mb = cls(gdir, ys=1999, check_calib_params=False, **kwargs)
+            if local_factors:
+                # the factors of the grid points (taken from the flowline
+                # otherwise)
+                x = np.linspace(0, 1, len(h))
+                mb.local_prcp_factors = 0.8 + 0.5 * x
+                mb.local_melt_f_factors = 1.1 - 0.6 * x
+                mb.reset_state()
+            # several years at once, then one year with other heights
+            out = [mb.get_annual_mb(h, 2000), mb.get_annual_mb(h + 20, 2001)]
+            if mb.climate_resolution != 'annual':
+                out += [mb.get_monthly_mb(h, date_to_floatyear(2002, m))
+                        for m in [1, 2]]
+            if mb.climate_resolution == 'daily':
+                out += [mb.get_daily_mb(h, date_to_floatyear(2002, 3, d))
+                        for d in [1, 2]]
+            if mb.climate_resolution != 'annual':
+                # from the middle of a month over several months
+                out += [mb.get_monthly_mb(h, date_to_floatyear(2002, 6))]
+            return mb, out
+
+        def compare(mb, mb_ref, out, out_ref):
+            assert mb.mb_buckets_year == mb_ref.mb_buckets_year
+            assert mb._year_to_index == mb_ref._year_to_index
+            assert list(mb._year_to_index) == list(mb_ref._year_to_index)
+            n = mb_ref._current_index
+            assert mb._current_index == n
+            assert n > 0
+            # all in kg m-2 per climate step
+            for name in ['_climatic_mb', '_ice_mb', '_snow_melt',
+                         '_firn_melt', '_ice_melt']:
+                ref = getattr(mb_ref, name)[:n]
+                if name != '_firn_melt':
+                    # (no firn with only a snow bucket)
+                    assert np.abs(ref).max() > 1
+                assert_allclose(getattr(mb, name)[:n], ref, rtol=0,
+                                atol=1e-9, err_msg=name)
+            assert np.all(mb._snow_melt[:n] >= 0)
+            assert np.all(mb._firn_melt[:n] >= 0)
+            assert np.all(mb._ice_melt[:n] >= 0)
+            assert_allclose(mb._mb_heights[:n], mb_ref._mb_heights[:n])
+            assert mb.mb_buckets_np.min() >= 0
+            assert_allclose(mb.mb_buckets_np, mb_ref.mb_buckets_np, rtol=0,
+                            atol=1e-9)
+            for o, o_ref in zip(out, out_ref):
+                assert_allclose(o, o_ref, rtol=1e-9, atol=1e-18)
+            if mb_ref.store_buckets:
+                assert (list(mb.mb_buckets_stored) ==
+                        list(mb_ref.mb_buckets_stored))
+                assert len(mb_ref.mb_buckets_stored) > 0
+                for k, df_ref in mb_ref.mb_buckets_stored.items():
+                    assert_allclose(mb.mb_buckets_stored[k].values,
+                                    df_ref.values, rtol=0, atol=1e-9)
+            if mb_ref.store_snowline:
+                assert len(mb_ref.snowline) > 0
+                np.testing.assert_array_equal(mb.snowline_year,
+                                              mb_ref.snowline_year)
+                np.testing.assert_array_equal(mb.snowline, mb_ref.snowline)
+                assert mb.snowline_inf_values == mb_ref.snowline_inf_values
+
+        daily = dict(settings_filesuffix='_daily',
+                     mb_model_class=massbalance.DailyTIModel,
+                     climate_resolution='daily')
+        bucket_dates = [date_to_floatyear(1998, 7, 14),
+                        date_to_floatyear(2000, 2, 1),
+                        date_to_floatyear(2002, 4, 20)]
+        snowline_dates = [date_to_floatyear(1997, 9, 1),
+                          date_to_floatyear(2000, 8, 17),
+                          date_to_floatyear(2002, 5, 31),
+                          # never reached
+                          date_to_floatyear(2010, 8, 17)]
+        cases = [
+            # daily climate
+            dict(aging_frequency='monthly', store_snowline=True,
+                 store_buckets='monthly', **daily),
+            dict(aging_frequency='annual', store_snowline=True,
+                 store_snowline_start_month='Jan', melt_f_change='linear',
+                 **daily),
+            dict(aging_frequency='monthly', store_buckets_dates=bucket_dates,
+                 store_snowline_dates=snowline_dates, **daily),
+            dict(aging_frequency='monthly', local_factors=True,
+                 save_spinup_mbs=False, **daily),
+            dict(aging_frequency='monthly', store_buckets='daily',
+                 spinup_years=2, **daily),
+            # only a snow bucket, and without surface type distinction
+            dict(aging_frequency='annual', spinup_years=1,
+                 store_snowline=True, **daily),
+            dict(aging_frequency='annual', melt_f_ratio=1, **daily),
+            # monthly climate (monthly aging: one step per block)
+            dict(aging_frequency='monthly', store_snowline=True,
+                 store_buckets='monthly', local_factors=True),
+            dict(aging_frequency='annual', store_snowline=True,
+                 store_buckets='annual'),
+            dict(aging_frequency='annual', local_factors=True,
+                 store_buckets_dates=[date_to_floatyear(2000, 5)],
+                 store_snowline_dates=[date_to_floatyear(2000, 9),
+                                       date_to_floatyear(2001, 1)]),
+            # monthly climate of the daily model: read step by step
+            dict(settings_filesuffix='_daily',
+                 mb_model_class=massbalance.DailyTIModel,
+                 climate_resolution='monthly', aging_frequency='annual',
+                 store_snowline=True),
+            # annual climate: one step after the other as before
+            dict(climate_resolution='annual', aging_frequency='annual',
+                 store_buckets='annual'),
+        ]
+        for kwargs in cases:
+            mb, out = run(massbalance.SfcTypeTIModel, **kwargs)
+            mb_ref, out_ref = run(StepByStep, **kwargs)
+            compare(mb, mb_ref, out, out_ref)
+
+            # the same again after a reset
+            mb.reset_state()
+            mb.get_annual_mb(h, 2000)
+            n = mb._current_index
+            assert_allclose(mb._climatic_mb[:n], mb_ref._climatic_mb[:n],
+                            rtol=0, atol=1e-9)
+
+        # the snowlines of given dates are the ones of these dates
+        kwargs = dict(aging_frequency='monthly', **daily)
+        mb_all, _ = run(massbalance.SfcTypeTIModel, store_snowline=True,
+                        **kwargs)
+        mb, _ = run(massbalance.SfcTypeTIModel,
+                    store_snowline_dates=snowline_dates, **kwargs)
+        assert mb.store_snowline
+        np.testing.assert_array_equal(mb.snowline_year, snowline_dates[:-1])
+        assert len(mb_all.snowline) > 1500
+        all_dates = list(mb_all.snowline_year)
+        np.testing.assert_array_equal(
+            mb.snowline,
+            [mb_all.snowline[all_dates.index(d)] for d in snowline_dates[:-1]])
+        # there is a snowline in summer
+        assert np.isfinite(mb.snowline[1])
+
+        # the heights have to be the ones of the grid points
+        with pytest.raises(InvalidParamsError, match='Number of heights'):
+            mb.get_annual_mb(h[:-1], 2003)
+
+    @pytest.mark.usefixtures('hef_daily_data')
+    def test_sfc_type_climate_steps_in_blocks_dynamics(self, hef_gdir):
+        """Dynamic runs, where the surface heights change with each mass
+        balance call: the same with the climate steps computed in blocks as
+        with one step after the other."""
+        gdir = hef_gdir
+        init_present_time_glacier(gdir)
+        gdir.settings['store_model_geometry'] = True
+        assert len(gdir.read_store('model_flowlines')) > 1
+
+        def read_diag(filesuffix):
+            fp = gdir.get_filepath('model_diagnostics', filesuffix=filesuffix)
+            with xr.open_dataset(fp) as ds:
+                return ds.load()
+
+        daily = dict(mb_model_class=massbalance.DailyTIModel,
+                     climate_resolution='daily')
+        hydro = dict(run_task=run_from_climate_data,
+                     store_monthly_hydro=True)
+        cases = [
+            # (task, keywords of the mass balance model, of the task)
+            (tasks.run_from_climate_data, daily,
+             dict(mb_elev_feedback='annual')),
+            (tasks.run_from_climate_data, daily,
+             dict(mb_elev_feedback='monthly')),
+            (tasks.run_from_climate_data,
+             dict(aging_frequency='annual', **daily),
+             dict(mb_elev_feedback='annual',
+                  include_mb_model_heights=False)),
+            (tasks.run_with_hydro, daily, hydro),
+            # monthly climate
+            (tasks.run_from_climate_data, dict(aging_frequency='annual'),
+             dict(mb_elev_feedback='monthly')),
+            (tasks.run_with_hydro, {}, hydro),
+        ]
+        for i, (task, mb_kwargs, task_kwargs) in enumerate(cases):
+            sfx = '_daily' if 'mb_model_class' in mb_kwargs else ''
+            ds = {}
+            for name, cls in [('blocks', massbalance.SfcTypeTIModel),
+                              ('steps', SfcTypeStepByStep)]:
+                task(gdir, settings_filesuffix=sfx,
+                     mb_model_class=partial(cls, check_calib_params=False,
+                                            **mb_kwargs),
+                     ys=1990, ye=1994, output_filesuffix=f'_{name}_{i}',
+                     **task_kwargs)
+                ds[name] = read_diag(f'_{name}_{i}')
+
+            assert len(ds['steps'].data_vars) >= 8
+            # the glacier changes
+            volume = ds['steps'].volume_m3.values
+            assert np.abs(volume[-1] - volume[0]) > 1e-3 * volume[0]
+            for vn in ds['steps'].data_vars:
+                ref = ds['steps'][vn].values
+                if not np.issubdtype(ref.dtype, np.floating):
+                    continue
+                # The mass balance is the same up to round-off (see
+                # test_sfc_type_climate_steps_in_blocks), but in a dynamic
+                # run this can decide if a grid point at the terminus has
+                # ice or not: the area and what depends on it can differ by
+                # one grid point. Relative to the largest value: many
+                # values are (close to) zero
+                rtol = 1e-5 if ('volume' in vn or 'mass' in vn) else 1e-3
+                assert_allclose(ds['blocks'][vn].values, ref, rtol=rtol,
+                                atol=rtol * np.nanmax(np.abs(ref)),
+                                err_msg=f'case {i}: {vn}')
 
     def test_sfc_type_apparent_mb_from_any_mb_multiple_fl(self, hef_gdir):
         """apparent_mb_from_any_mb with SfcTypeTIModel and centerlines, i.e.
