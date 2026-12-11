@@ -2900,6 +2900,24 @@ class SfcTypeTIModel(MassBalanceModel):
     system.
 
     Adapted from OGGM/massbalance-sandbox and explained in Schuster et al. 2023.
+
+    Each grid point has buckets of snow and firn of different age. A climate
+    step adds the solid precipitation to the youngest bucket and melts the
+    buckets from the youngest to the oldest, each one with its own melt
+    factor, and then the ice. At the aging dates (each month or each year)
+    all buckets get one step older, and the oldest one becomes ice.
+
+    Between two aging dates nothing moves between the buckets. The climate
+    steps of a mass balance call are therefore not computed one after the
+    other, but all steps between two aging dates at once (the days of a
+    month, or the days or months of a year), and their climate is read with
+    one call. The results are the same as with single steps up to round-off
+    (which stay available as ``_apply_climate_step_and_aging_to_buckets``,
+    and are used for calls of one climate step and for annual climate), but
+    with daily climate the model is more than ten times faster. The mass
+    balance and the melt of each climate step, the buckets (``store_buckets``,
+    ``store_buckets_dates``) and the snowline (``store_snowline``,
+    ``store_snowline_dates``) are stored as with single steps.
     """
 
     def __init__(

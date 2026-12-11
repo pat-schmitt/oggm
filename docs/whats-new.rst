@@ -9,6 +9,18 @@ v1.x (unreleased)
 Enhancements
 ~~~~~~~~~~~~
 
+- The ``SfcTypeTIModel`` is much faster with daily climate
+  (``climate_resolution='daily'``): more than 15 times on a fixed geometry
+  (e.g. a calibration), and a dynamic run of 30 years now takes about 3
+  times as long as with the ``MonthlyTIModel`` (30 times before). The
+  climate steps between two aging dates of the buckets are computed at
+  once, and their climate is read with one call. The results are the same
+  up to round-off (at most 1e-9 kg m-2 per climate step). With monthly
+  climate the gain is small. Storing the snowline of every step
+  (``store_snowline=True``) costs nearly nothing anymore, and the new
+  option ``store_snowline_dates`` stores it for given dates only
+  (:pull:`XXXX`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - Optional local factors in the TI models (``MonthlyTIModel`` and
   ``DailyTIModel``, also within ``ConstantMassBalance`` and
   ``RandomMassBalance``): ``local_prcp_factors`` for the solid precipitation
@@ -516,6 +528,12 @@ Enhancements
 Bug fixes
 ~~~~~~~~~
 
+- ``SfcTypeTIModel.reset_state`` (also called when ``melt_f``, ``prcp_fac``
+  or ``temp_bias`` are set) did not empty the stored snowlines
+  (``store_snowline=True``): the snowlines of the dates which were stored
+  before were kept, computed with the old parameters. They are now emptied
+  with the other stored values and computed again (:pull:`XXXX`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - With multiprocessing, the worker processes did not share the lock that
   protects the downloads and the extraction of the climate files (CRU,
   HISTALP) - this is now fixed (:pull:`2064`).
