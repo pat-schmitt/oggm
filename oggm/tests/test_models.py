@@ -4722,6 +4722,45 @@ class TestMassBalanceModels:
         with pytest.raises(InvalidParamsError, match='Number of heights'):
             mb.get_annual_mb(h[:-1], 2003)
 
+    @pytest.mark.parametrize('ys', [1995, None])
+    def test_sfc_type_reset_state_snowline(self, hef_gdir, ys):
+        """A reset (e.g. new parameters) also empties the stored snowlines:
+        they are computed again, with the new parameters."""
+        gdir = hef_gdir
+        h = gdir.read_store('inversion_flowlines')[-1].surface_h
+        kwargs = dict(ys=ys, store_snowline=True, check_calib_params=False)
+
+        mb = massbalance.SfcTypeTIModel(gdir, **kwargs)
+        mb.get_annual_mb(h, 1996)
+        snowline = mb.snowline
+        snowline_year = mb.snowline_year
+        assert len(snowline) > 24
+        assert np.isfinite(snowline).sum() > 5
+
+        # other parameters, with a reset. The glacier is not snow free or
+        # snow covered at all dates afterwards
+        melt_f = mb.melt_f * 1.5
+        mb.melt_f = melt_f
+        if ys is not None:
+            # the spinup is done again
+            assert len(mb.snowline) == 12 * mb.spinup_years
+        mb.get_annual_mb(h, 1996)
+        np.testing.assert_array_equal(mb.snowline_year, snowline_year)
+        assert np.sum(mb.snowline != snowline) > 5
+
+        # the same as a new model with these parameters
+        mb_new = massbalance.SfcTypeTIModel(gdir, melt_f=melt_f, **kwargs)
+        mb_new.get_annual_mb(h, 1996)
+        np.testing.assert_array_equal(mb.snowline_year, mb_new.snowline_year)
+        np.testing.assert_array_equal(mb.snowline, mb_new.snowline)
+        assert mb.snowline_inf_values == mb_new.snowline_inf_values
+
+        # a reset without a change gives the snowlines again, once
+        mb.reset_state()
+        mb.get_annual_mb(h, 1996)
+        np.testing.assert_array_equal(mb.snowline_year, mb_new.snowline_year)
+        np.testing.assert_array_equal(mb.snowline, mb_new.snowline)
+
     @pytest.mark.usefixtures('hef_daily_data')
     def test_sfc_type_climate_steps_in_blocks_dynamics(self, hef_gdir):
         """Dynamic runs, where the surface heights change with each mass

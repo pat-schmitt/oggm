@@ -3353,6 +3353,14 @@ class SfcTypeTIModel(MassBalanceModel):
             # date and the buckets saved as pandas dataframes
             self.mb_buckets_stored = {}
 
+        if self.store_snowline:
+            # the snowlines stored so far belong to the old state of the
+            # buckets (e.g. to other parameters)
+            self._snowline = []
+            self._snowline_year = []
+            self._snowline_stored_dates = set()
+            self.snowline_inf_values = {}
+
         # now define the initial buckets
         if self.spinup_buckets is not None:
             # ok user provided the initial buckets, check shape and use
